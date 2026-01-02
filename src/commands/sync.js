@@ -1,6 +1,7 @@
 const Client = require('../core/Client');
 const { getConfig } = require('../utils/config');
 const readline = require('readline');
+const path = require('path');
 
 // 同步命令
 async function syncCommand(url, options) {
@@ -13,13 +14,16 @@ async function syncCommand(url, options) {
   if (!destination) {
     destination = await promptDestination();
   }
+  
+  // 将相对路径转换为绝对路径
+  const absoluteDestination = path.resolve(destination);
 
-  console.log(`正在同步 ${url} 到 ${destination} ...`);
+  console.log(`正在同步 ${url} 到 ${absoluteDestination} ...`);
   console.log(`同步间隔：${interval}ms`);
 
   const client = new Client({
     url,
-    destination,
+    destination: absoluteDestination,
     secret,
     interval
   });

@@ -1,18 +1,22 @@
 const Server = require('../core/Server');
 const { getConfig } = require('../utils/config');
+const path = require('path');
 
 // 分享命令
-async function shareCommand(path, options) {
+async function shareCommand(relativePath, options) {
   const config = getConfig();
   const port = options.port || config.PORT;
   const secret = options.secret || config.SECRET_KEY;
+  
+  // 将相对路径转换为绝对路径
+  const absolutePath = path.resolve(relativePath);
 
-  console.log(`正在分享 ${path} ...`);
+  console.log(`正在分享 ${absolutePath} ...`);
   console.log(`服务器端口：${port}`);
   console.log(`分享链接：files-sync sync http://${getLocalIp()}:${port} -s ${secret}`);
 
   const server = new Server({
-    path,
+    path: absolutePath,
     port,
     secret
   });
