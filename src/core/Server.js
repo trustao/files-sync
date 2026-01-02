@@ -6,6 +6,30 @@ const SyncManager = require('./SyncManager');
 const { calculateFileHash } = require('../utils/helpers');
 const { parseIgnoreFile, shouldIgnore } = require('../utils/ignore');
 
+// 安全配置
+const SECURITY_CONFIG = {
+  // 只允许本地网络访问
+  ALLOWED_NETWORKS: [
+    /^127\.0\.0\.1$/,      // localhost
+    /^10\.\d+\.\d+\.\d+$/,       // 10.x.x.x
+    /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,  // 172.16.x.x - 172.31.x.x
+    /^192\.168\.\d+\.\d+$/       // 192.168.x.x
+  ],
+  // 最大连接数
+  MAX_CONNECTIONS: 10,
+  // 连接频率限制（毫秒）
+  CONNECTION_RATE_LIMIT: 1000,
+  // 连接尝试失败次数限制
+  MAX_FAILED_AUTH_ATTEMPTS: 3,
+  // 失败尝试锁定时间（毫秒）
+  AUTH_LOCKOUT_TIME: 30000
+};
+
+// IP连接记录
+const connectionRecords = new Map();
+// 锁定的IP列表
+const lockedIps = new Map();
+
 class Server {
   constructor(options) {
     this.path = options.path;
@@ -17,15 +41,106 @@ class Server {
     this.taskId = null;
   }
 
+  // 检查IP是否在允许的网络范围内
+  isIpAllowed(ip) {
+    // 检查IP是否被锁定
+    if (lockedIps.has(ip)) {
+      const lockTime = lockedIps.get(ip);
+      if (Date.now() - lockTime < SECURITY_CONFIG.AUTH_LOCKOUT_TIME) {
+        return false;
+      } else {
+        // 锁定时间已过，移除锁定
+        lockedIps.delete(ip);
+      }
+    }
+
+    // 检查IP是否在允许的网络范围内
+    return SECURITY_CONFIG.ALLOWED_NETWORKS.some(network => network.test(ip));
+  }
+
+  // 记录连接尝试
+  recordConnectionAttempt(ip) {
+    const now = Date.now();
+    const record = connectionRecords.get(ip) || {
+      lastConnection: 0,
+      failedAttempts: 0
+    };
+
+    // 更新连接记录
+    connectionRecords.set(ip, {
+      lastConnection: now,
+      failedAttempts: record.failedAttempts
+    });
+  }
+
+  // 记录认证失败
+  recordFailedAuth(ip) {
+    const record = connectionRecords.get(ip) || {
+      lastConnection: 0,
+      failedAttempts: 0
+    };
+
+    const newFailedAttempts = record.failedAttempts + 1;
+    connectionRecords.set(ip, {
+      lastConnection: record.lastConnection,
+      failedAttempts: newFailedAttempts
+    });
+
+    // 如果失败次数达到限制，锁定IP
+    if (newFailedAttempts >= SECURITY_CONFIG.MAX_FAILED_AUTH_ATTEMPTS) {
+      lockedIps.set(ip, Date.now());
+      console.warn(`IP ${ip} 因多次认证失败被锁定 ${SECURITY_CONFIG.AUTH_LOCKOUT_TIME}ms`);
+    }
+  }
+
+  // 清除认证失败记录
+  clearFailedAuth(ip) {
+    if (connectionRecords.has(ip)) {
+      const record = connectionRecords.get(ip);
+      connectionRecords.set(ip, {
+        lastConnection: record.lastConnection,
+        failedAttempts: 0
+      });
+    }
+  }
+
   async start() {
     // 创建TCP服务器
     this.server = net.createServer((socket) => {
+      // 检查连接数限制
+      if (this.clients.size >= SECURITY_CONFIG.MAX_CONNECTIONS) {
+        console.warn(`连接数超过限制 (${SECURITY_CONFIG.MAX_CONNECTIONS})，拒绝新连接`);
+        socket.end();
+        return;
+      }
+
+      // 检查IP是否允许访问
+      const clientIp = socket.remoteAddress;
+      if (!this.isIpAllowed(clientIp)) {
+        console.warn(`IP ${clientIp} 被拒绝访问`);
+        socket.end();
+        return;
+      }
+
+      // 检查连接频率限制
+      const now = Date.now();
+      const lastConnection = connectionRecords.get(clientIp)?.lastConnection || 0;
+      if (now - lastConnection < SECURITY_CONFIG.CONNECTION_RATE_LIMIT) {
+        console.warn(`IP ${clientIp} 连接频率过高，拒绝连接`);
+        socket.end();
+        return;
+      }
+
+      // 记录连接尝试
+      this.recordConnectionAttempt(clientIp);
+
       this.handleConnection(socket);
     });
 
-    // 启动服务器
-    this.server.listen(this.port, () => {
+    // 启动服务器，只监听本地网络接口
+    this.server.listen(this.port, '0.0.0.0', () => {
       console.log(`服务器已启动，监听端口 ${this.port}`);
+      console.log('安全提示：仅允许本地网络访问');
     });
 
     // 检查是否有已保存的任务
@@ -132,12 +247,20 @@ class Server {
   }
 
   handleAuth(socket, message) {
+    const clientIp = socket.remoteAddress;
+    
     if (message.secret === this.secret) {
+      // 认证成功，清除失败记录
+      this.clearFailedAuth(clientIp);
+      
       socket.write(JSON.stringify({
         type: 'AUTH_SUCCESS'
       }) + '\n');
       socket.authenticated = true;
     } else {
+      // 认证失败，记录失败尝试
+      this.recordFailedAuth(clientIp);
+      
       socket.write(JSON.stringify({
         type: 'AUTH_FAILED',
         error: '认证失败'
