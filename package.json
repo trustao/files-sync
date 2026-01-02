@@ -1,0 +1,26 @@
+{
+  "name": "files-sync",
+  "version": "1.0.0",
+  "description": "A file synchronization tool for local network",
+  "main": "src/index.js",
+  "bin": {
+    "files-sync": "bin/files-sync.js"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [
+    "file",
+    "sync",
+    "network",
+    "cli"
+  ],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "chokidar": "^3.5.3",
+    "commander": "^9.5.0",
+    "dotenv": "^16.4.5",
+    "minimatch": "^9.0.5"
+  }
+}
